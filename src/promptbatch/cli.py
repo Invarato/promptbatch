@@ -50,7 +50,12 @@ def _summary(est: dict, task, batch: bool) -> str:
     return (
         f"{est['files']} file{'' if est['files'] == 1 else 's'}, {est['input_tokens']} input tokens, estimated cost{' in batch' if batch else ''} "
         f"≈ {price} with {task.model}"
+        f" (direct ≈ {_usd(est.get('direct_cost_usd'))}, batch ≈ {_usd(est.get('batch_cost_usd'))}). Basis: {est.get('basis')}"
     )
+
+
+def _usd(c) -> str:
+    return f"${c:.3f}" if c is not None else "unknown"
 
 
 def cmd_run(a):
@@ -59,10 +64,12 @@ def cmd_run(a):
         print("Nothing to do (everything is already in the output; use --force to redo it).")
         return 0
     client = config.client(a.key_file)
-    print(_summary(runner.estimate(client, task, jobs, variables, prices, False, a.context_files), task, False))
+    est = runner.estimate(client, task, jobs, variables, prices, False, a.context_files)
+    print(_summary(est, task, False))
     if a.dry_run:
         return 0
     output.mkdir(parents=True, exist_ok=True)
+    runner.record_estimate(output, jobs, est)
     spent = runner.execute(client, task, jobs, output, variables, prices, a.concurrency, a.max_cost, a.context_files)
     print(f"Spent: ${spent:.4f}. Details per file in {output}/.meta/")
     return 0
@@ -81,6 +88,7 @@ def cmd_batch_submit(a):
         raise SystemExit(f"The estimated cost (${cost:.2f}) is over --max-cost (${a.max_cost:.2f}). Not submitted.")
     if a.dry_run:
         return 0
+    runner.record_estimate(output, jobs, est)
     print("Batch submitted:", runner.submit_batch(client, task, jobs, output, variables, a.context_files))
     print(f"Check it with: promptbatch batch status {output}   and collect it with: promptbatch batch collect {a.task} {output}")
     return 0

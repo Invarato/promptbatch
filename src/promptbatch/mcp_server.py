@@ -91,7 +91,8 @@ def launch(
     summary = (
         f"{est['files']} file{'' if est['files'] == 1 else 's'}, {est['input_tokens']} input tokens, estimated cost ≈ "
         f"{f'${cost:.3f}' if cost is not None else 'unknown (no price for this model)'} "
-        f"({t.model}{', in batch' if mode == 'batch' else ''})."
+        f"({t.model}{', in batch' if mode == 'batch' else ''}); direct ≈ {_usd(est['direct_cost_usd'])}, "
+        f"batch ≈ {_usd(est['batch_cost_usd'])}. Basis: {est['basis']}."
     )
     if mode == "estimate":
         return summary
@@ -100,12 +101,14 @@ def launch(
     if mode == "batch":
         if cost is not None and cost > max_cost:
             return summary + f" Not submitted: over max_cost (${max_cost})."
+        runner.record_estimate(out, jobs, est)
         batch_id = runner.submit_batch(client, t, jobs, out, variables, ctx)
         return summary + f' Batch submitted: {batch_id}. Use status(output="{output}") later.'
     # In the background: a long job must not leave the tool hanging (MCP clients cut off idle calls).
     key = str(out.resolve())
     if key in _running and _running[key]["thread"].is_alive():
         return f"There is already a job running in {output}: use status."
+    runner.record_estimate(out, jobs, est)
     state = {"total": len(jobs), "start": time.time(), "log": "", "error": None}
 
     def work():
@@ -118,6 +121,10 @@ def launch(
     state["thread"].start()
     _running[key] = state
     return summary + f' Running in the background ({len(jobs)} files): use status(output="{output}") to follow it.'
+
+
+def _usd(c) -> str:
+    return f"${c:.3f}" if c is not None else "unknown"
 
 
 @server.tool()

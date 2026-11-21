@@ -180,3 +180,75 @@ def test_mcp_requires_max_cost_to_spend(tmp_path, monkeypatch):
     assert "estimated cost" in mcp_server.launch(str(task), [str(tmp_path / "in.txt")], out)
     for mode in ("direct", "batch"):
         assert "Not launched: pass max_cost" in mcp_server.launch(str(task), [str(tmp_path / "in.txt")], out, mode=mode)
+
+
+class _Count:
+    """Fake count_tokens: 2000 system tokens + 1 per character of the message."""
+
+    class messages:
+        @staticmethod
+        def count_tokens(model, messages, system=None, **_):
+            text = messages[0]["content"] if isinstance(messages[0]["content"], str) else ""
+
+            class R:
+                input_tokens = (2000 if system else 0) + len(text)
+
+            return R
+
+
+def test_estimate_without_history_caches_the_system_and_bounds_the_output(tmp_path, monkeypatch):
+    monkeypatch.setenv("PROMPTBATCH_HISTORY", str(tmp_path / "h.jsonl"))
+    t = tmp_path / "t.md"
+    t.write_text('+++\nmodel = "claude-sonnet-5-5"\nmax_tokens = 300\n+++\n' + "x" * 50 + "\n---prompt---\n{{content}}")
+    task = tasks.load(t)
+    files = []
+    for i in range(10):
+        f = tmp_path / f"e{i}.txt"
+        f.write_text("y" * 500)
+        files.append(f)
+    jobs = runner.prepare(files, tmp_path / "out", False, task)
+    est = runner.estimate(_Count, task, jobs, None, config.PRICES, False)
+    assert est["system_tokens"] == 2000
+    # The system is paid in full once and at the cache price the other nine times; the output, at most max_tokens.
+    u = est["own_tokens"][0]
+    first = config.cost(config.PRICES, "claude-sonnet-5-5", u, 300, False, 2000, 0)
+    rest = config.cost(config.PRICES, "claude-sonnet-5-5", u, 300, False, 0, 2000)
+    expected = (first + 9 * rest) * runner.MARGIN
+    assert est["direct_cost_usd"] == pytest.approx(expected, abs=1e-4)
+    assert est["batch_cost_usd"] == pytest.approx(expected / 2, abs=1e-4)
+    assert "bound" in est["basis"]
+
+
+def test_estimate_learns_from_history(tmp_path, monkeypatch):
+    from promptbatch import history
+
+    monkeypatch.setenv("PROMPTBATCH_HISTORY", str(tmp_path / "h.jsonl"))
+    t = tmp_path / "t.md"
+    t.write_text('+++\nmodel = "claude-sonnet-5-5"\n+++\ns\n---prompt---\n{{content}}')
+    task = tasks.load(t)
+    # Three real files in batch: $0.001 per 1000 own tokens.
+    for _ in range(3):
+        history.record({"task": task.name, "model": "claude-sonnet-5-5", "batch": True, "cost_usd": 0.001}, 1000)
+    f = tmp_path / "e.txt"
+    f.write_text("z" * 100_000)
+    jobs = runner.prepare([f], tmp_path / "out", False, task)
+    est = runner.estimate(_Count, task, jobs, None, config.PRICES, True)
+    u = est["own_tokens"][0]
+    assert est["batch_cost_usd"] == pytest.approx(u * 0.001 / 1000 * runner.MARGIN, abs=1e-4)
+    assert est["direct_cost_usd"] == pytest.approx(u * 0.002 / 1000 * runner.MARGIN, abs=1e-4)  # batch → direct: double
+    assert "3 files" in est["basis"]
+    # Launching keeps each file's estimated own part, which save() will compare with the real cost; not in .meta/,
+    # which the report reads as finished files.
+    runner.record_estimate(tmp_path / "out", jobs, est)
+    assert json.loads((tmp_path / "out" / ".estimate.json").read_text()) == {"e.txt": u}
+    assert not (tmp_path / "out" / ".meta").exists()
+
+
+def test_history_reads_the_legacy_spanish_file(tmp_path, monkeypatch):
+    from promptbatch import history
+
+    monkeypatch.delenv("PROMPTBATCH_HISTORY", raising=False)
+    monkeypatch.setenv("PROMPTBATCH_KEY_FILE", str(tmp_path / "api.key"))
+    row = {"tarea": "t", "modelo": "m", "batch": False, "coste_usd": 0.01, "tokens_usuario": 100}
+    (tmp_path / "historial.jsonl").write_text("\n".join(json.dumps(row) for _ in range(3)) + "\n")
+    assert history.cost_per_token("t", "m", False) == (pytest.approx(0.0001), 3)

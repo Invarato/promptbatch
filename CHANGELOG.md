@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **Realistic cost estimates.** The system prompt is counted once at full price and at the cache price after that
+  (it used to be charged in full on every file), and the output is bounded by each file's own part (it used to be
+  the whole input). Each finished file records its real cost in `history.jsonl` (next to the API key, or in
+  `PROMPTBATCH_HISTORY`); with 3 or more files of the same task and model, the estimate uses that real cost per token.
+  The previous formula was about 5 times too high on real jobs.
+- The CLI and the MCP `launch` show the price in direct and in batch mode, and what the estimate is based on.
+
 ## 0.2.0 — 2026-10-26
 
 First public release.

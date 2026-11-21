@@ -13,7 +13,7 @@ from pathlib import Path
 
 import anthropic
 
-from . import checks, config
+from . import checks, config, history
 from .tasks import Task
 
 IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp"}
@@ -127,34 +127,117 @@ def save(output: Path, job: Job, task: Task, text: str, usage, stop_reason: str,
     }
     (output / ".meta").mkdir(exist_ok=True)
     (output / ".meta" / f"{job.file.name}.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1))
+    history.record(meta, _estimated_own(output, job.file.name))
     return meta
 
 
+# The estimate would rather be a little high than short, but it has to be realistic.
+MARGIN = 1.15
+# Below this the API does not cache the system prompt: it is paid in full on every request.
+MIN_CACHE = 1024
+# Without history, a task with tools (web_fetch…) costs more than its bound: each round rereads the conversation.
+# Measured on two real tasks with web_fetch: 1.8× and 1.5×.
+TOOLS_FACTOR = 2.0
+
+
+def _system_tokens(client, p: dict) -> int:
+    """What the system prompt alone weighs: counted with and without it over a minimal message."""
+    if "system" not in p:
+        return 0
+    m = [{"role": "user", "content": "."}]
+    with_it = client.messages.count_tokens(model=p["model"], messages=m, system=p["system"]).input_tokens
+    without = client.messages.count_tokens(model=p["model"], messages=m).input_tokens
+    return max(0, with_it - without)
+
+
 def estimate(client, task: Task, jobs: list[Job], variables: dict | None, prices: dict, batch: bool, context=None) -> dict:
-    """Counts the input tokens (free, nothing is generated). The output is estimated from the input."""
+    """Counts the input tokens (free, nothing is generated) and estimates the cost, in direct and in batch mode.
+
+    With history for this task and model (`history.py`): the real cost per token of each file's own part, which
+    already includes the output, the cache and the tool rounds as they happened. Without history, a bound: the system
+    prompt is paid in full once and at the cache price after that, and the output is at most the file's own part and
+    never more than max_tokens. Both get a MARGIN. The old formula charged the system in full on every file and took
+    the output to be as long as the WHOLE input: about 5 times too high.
+    """
+    system = None
     total_in = total_out = 0
-    total_cost = 0.0
-    known = True
+    own = []
     for job in jobs:
         p = request_params(task, job.source, job.file.stem, variables, context, job.file.parent)
         extra = {k: p[k] for k in ("system", "output_config") if k in p}
         n = client.messages.count_tokens(model=p["model"], messages=p["messages"], **extra).input_tokens
-        # Output: at most the input (translating, fixing) and never more than max_tokens (classifying,
-        # summarizing). It is a ceiling, not a prediction: the real cost goes to .meta/.
-        out = min(n, task.max_tokens)
+        if system is None:
+            system = _system_tokens(client, p)
+        u = max(1, n - system)
+        own.append(u)
         total_in += n
-        total_out += out
-        c = config.cost(prices, task.model, n, out, batch)
-        if c is None:
-            known = False
-        else:
-            total_cost += c
+        total_out += min(u, task.max_tokens)
+    system = system or 0
+
+    def bound(in_batch: bool) -> float | None:
+        total = 0.0
+        for i, u in enumerate(own):
+            out = min(u, task.max_tokens)
+            if system >= MIN_CACHE:
+                c = config.cost(prices, task.model, u, out, in_batch, system if i == 0 else 0, 0 if i == 0 else system)
+            else:
+                c = config.cost(prices, task.model, u + system, out, in_batch)
+            if c is None:
+                return None
+            total += c
+        return total * (TOOLS_FACTOR if task.tools else 1)
+
+    costs, basis = {}, None
+    for in_batch in (False, True):
+        h = history.cost_per_token(task.name, task.model, in_batch)
+        c = sum(own) * h[0] if h else bound(in_batch)
+        costs[in_batch] = None if c is None else round(c * MARGIN, 4)
+        if in_batch == batch:
+            basis = (
+                f"from {h[1]} files of this task already done"
+                if h
+                else "no history for this task: it is a bound and tends to be high (up to ~5× when the output is "
+                "short); after a trial with 2-3 files the estimate uses what they really cost"
+            )
     return {
         "files": len(jobs),
         "input_tokens": total_in,
         "estimated_output_tokens": total_out,
-        "estimated_cost_usd": round(total_cost, 4) if known else None,
+        "system_tokens": system,
+        "estimated_cost_usd": costs[batch],
+        "direct_cost_usd": costs[False],
+        "batch_cost_usd": costs[True],
+        "basis": basis,
+        "own_tokens": own,
     }
+
+
+def record_estimate(output: Path, jobs: list[Job], est: dict) -> None:
+    """Keeps, per file, the own part the estimate counted: the history compares it with the real cost.
+
+    That way measured and estimated are counted the same way (no system prompt, one round), also in tasks with tools,
+    where the real input tokens include every round and are no good as a measure.
+    """
+    if not est.get("own_tokens"):
+        return
+    # Next to .batch.json, not in .meta/: the report reads every .json there as a finished file.
+    output.mkdir(parents=True, exist_ok=True)
+    f = output / ".estimate.json"
+    previous = {}
+    if f.exists():
+        try:
+            previous = json.loads(f.read_text())
+        except ValueError:
+            pass
+    previous.update({j.file.name: u for j, u in zip(jobs, est["own_tokens"], strict=True)})
+    f.write_text(json.dumps(previous))
+
+
+def _estimated_own(output: Path, name: str) -> int | None:
+    try:
+        return json.loads((output / ".estimate.json").read_text()).get(name)
+    except (OSError, ValueError):
+        return None
 
 
 def execute(

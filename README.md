@@ -111,6 +111,20 @@ The prices used for estimates are in `config.py` and are approximate: check them
 `--prices file.toml` (`["model"]` with `input` and `output` in USD per million tokens, and optionally `cache_read`).
 The real cost of each request is recorded in `.meta/`.
 
+**How it estimates.** It counts the input tokens with the API (free) and separates the system prompt, which with
+caching is paid in full once and at the cache price after that. Then:
+
+- **With history for that task and model** (3 or more files already done), it uses what each token of a file's own
+  part really cost, output and tool rounds included. Each finished file adds one line to `history.jsonl`, next to the
+  API key (or in `PROMPTBATCH_HISTORY`). That is why a trial with 2-3 files sharpens the estimate of the batch that
+  follows.
+- **Without history**, it gives a bound: the output is at most the file's own part and never more than `max_tokens`,
+  and ×2 if the task uses tools. It tends to be high, up to ~5× when the output is short.
+
+Both get 15 % on top. The CLI and the MCP give the price in direct and in batch mode, and say what it is based on.
+Measured with three real jobs (actual $1.08, $1.49 and $0.52; estimated now $1.25, $1.72 and $0.60): the previous
+formula was about 5 times too high.
+
 ## Upgrading from 0.1
 
 See the [CHANGELOG](CHANGELOG.md): the MCP tools were renamed to English, and tasks written for 0.1 keep working.

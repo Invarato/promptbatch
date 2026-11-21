@@ -107,6 +107,20 @@ Los precios con los que estima están en `config.py` y son orientativos: compru�
 `--prices fichero.toml` (`["modelo"]` con `input` y `output` en USD por millón de tokens y, si quieres, `cache_read`).
 El coste real de cada petición queda en `.meta/`.
 
+**Cómo estima.** Cuenta los tokens de entrada con la API (gratis) y separa el *system*, que con caché se paga entero
+una vez y a precio de caché las demás. Después:
+
+- **Con historia de esa tarea y modelo** (3 ficheros o más ya hechos), usa lo que costó de verdad cada token de la
+  parte propia de cada fichero, salida y vueltas de herramientas incluidas. Cada fichero hecho deja una línea en
+  `history.jsonl`, junto a la clave (o en `PROMPTBATCH_HISTORY`). Por eso la prueba con 2-3 ficheros afina la
+  estimación del lote que viene después.
+- **Sin historia**, da una cota: la salida, como mucho la parte propia del fichero y nunca más que `max_tokens`, y
+  ×2 si la tarea usa herramientas. Suele pasarse, hasta ~5× si la salida es corta.
+
+A las dos les suma un 15 %. La CLI y el MCP dan el precio en directo y en lote, y dicen en qué se basan.
+Medido con tres trabajos reales (real 1,08 $, 1,49 $ y 0,52 $; ahora estima 1,25 $, 1,72 $ y 0,60 $): la fórmula
+anterior se pasaba unas 5 veces.
+
 ## Si vienes de la 0.1
 
 Ver el [CHANGELOG](CHANGELOG.md): las herramientas del MCP cambian de nombre (al inglés) y las tareas de la 0.1 siguen
