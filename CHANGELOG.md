@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 — 2026-12-22
 
 - **Claude Opus 5.6, Sonnet 5.6 and Fable 5.2**: prices added, so estimates and `max_cost` work with them. The default model
   is still `claude-opus-5-5`. Without `effort`, Sonnet 5.6 runs at `medium` (Sonnet 5.5, at `high`): set it in the task.

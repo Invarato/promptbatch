@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "promptbatch"
-version = "0.2.0"
+version = "0.3.0"
 description = "Run one prompt (a \"task\") over many files with the Anthropic API, directly or as a batch (Batch API, half price), with cost estimates, spending limits and output checks."
 readme = "README.md"
 requires-python = ">=3.11"
