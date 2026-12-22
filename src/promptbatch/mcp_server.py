@@ -98,6 +98,8 @@ def launch(
         return summary
     if max_cost is None:
         return summary + " Not launched: pass max_cost (USD) to spend, after the user agrees to the estimate."
+    if reason := config.no_limit_possible(prices, t.model):
+        return f"{summary} {reason}"
     if mode == "batch":
         if cost is not None and cost > max_cost:
             return summary + f" Not submitted: over max_cost (${max_cost})."

@@ -64,6 +64,9 @@ See [tasks/example-summary.md](tasks/example-summary.md). Without `model`, `clau
   launching the task has no internet access. `web_fetch` only fetches URLs that appear in the prompt. Limits:
   `tool_max_uses` and `fetch_max_tokens` (fetched content is billed as input). If an answer pauses halfway
   (`pause_turn`), direct mode resumes it on its own; in a batch it goes to `_review/`.
+- With `schema`, an answer that never matches it (`schema_enforcement_failed`, on the 5.6 models) is asked for once more in
+  direct mode; if it fails again, or in a batch, it goes to `_review/`. Failed attempts are billed.
+- `claude-opus-5-6` needs 30-day data retention: under zero data retention, the API rejects it.
 - **Images** (`images = "field"`): the input is JSON and that field lists image paths (relative to the input file's
   folder), which are attached, in order, before the prompt. For describing images, alt text, etc.
 - **Schema** (`schema`): the API returns JSON that matches the schema (structured output). Useful to return several

@@ -20,6 +20,16 @@ IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
 REVIEW_DIR = "_review"
 # Folders that already hold a result: the current one and the one of version 0.1.
 DONE_DIRS = ("", REVIEW_DIR, "_revisar")
+# The only stop reasons of a finished answer. Anything else goes to review, also the ones that don't exist yet: a new one
+# (schema_enforcement_failed came with the 5.6 models, as a 200) must never pass for a good result.
+FINISHED = ("end_turn", "stop_sequence")
+STOP_PROBLEMS = {
+    "max_tokens": "answer cut off by max_tokens: raise it in the task",
+    "refusal": "the API declined the request (refusal)",
+    "pause_turn": "stopped halfway through tool use (pause_turn): relaunch it in direct mode",
+    "schema_enforcement_failed": "the answer never matched the schema (schema_enforcement_failed): don't use it. Delete it "
+    "from _review/ and relaunch; if it fails again, check that the prompt and the schema ask for the same thing",
+}
 
 
 def image_blocks(task: Task, source: str, folder: Path) -> list[dict]:
@@ -101,12 +111,9 @@ def prepare(files: list[Path], output: Path, force: bool, task: Task | None = No
 
 def save(output: Path, job: Job, task: Task, text: str, usage, stop_reason: str, prices: dict, batch: bool) -> dict:
     problems = checks.run(task.checks, job.source, text, is_json=bool(task.schema))
-    if stop_reason == "max_tokens":
-        problems.append("answer cut off by max_tokens: raise it in the task")
-    if stop_reason == "refusal":
-        problems.append("the API declined the request (refusal)")
-    if stop_reason == "pause_turn":
-        problems.append("stopped halfway through tool use (pause_turn): relaunch it in direct mode")
+    if stop_reason not in FINISHED:
+        # First, because it is the cause: an answer cut short also fails the other checks.
+        problems.insert(0, STOP_PROBLEMS.get(stop_reason, f"the answer did not finish normally (stop_reason: {stop_reason})"))
     target = output / (REVIEW_DIR if problems else "") / output_name(task, job.file)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(text, encoding="utf-8")
@@ -267,15 +274,22 @@ def execute(
         return client.messages.create(**p)
 
     def one(job: Job):
-        p = request_params(task, job.source, job.file.stem, variables, context, job.file.parent)
+        p = first = request_params(task, job.source, job.file.stem, variables, context, job.file.parent)
         m = call(p)
         usage = [m.usage]
+        retried = False
         # With server tools the answer can pause (pause_turn): it is sent back as it is and the server continues
         # where it left off. Up to 5 times.
+        # If the answer never matched the schema, it is asked for once more from the start: it can succeed, and the
+        # failed attempt is billed too, so it counts in the cost.
         for _ in range(5):
-            if m.stop_reason != "pause_turn":
+            if m.stop_reason == "schema_enforcement_failed" and not retried:
+                retried = True
+                p = first
+            elif m.stop_reason == "pause_turn":
+                p = {**p, "messages": [*p["messages"], {"role": "assistant", "content": m.content}]}
+            else:
                 break
-            p = {**p, "messages": [*p["messages"], {"role": "assistant", "content": m.content}]}
             m = call(p)
             usage.append(m.usage)
         if len(usage) > 1:  # add up the usage of every round

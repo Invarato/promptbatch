@@ -58,6 +58,12 @@ def _usd(c) -> str:
     return f"${c:.3f}" if c is not None else "unknown"
 
 
+def _check_limit(a, task, prices) -> None:
+    reason = a.max_cost is not None and config.no_limit_possible(prices, task.model)
+    if reason:
+        raise SystemExit(reason)
+
+
 def cmd_run(a):
     task, jobs, output, variables, prices = _prepare(a)
     if not jobs:
@@ -68,6 +74,7 @@ def cmd_run(a):
     print(_summary(est, task, False))
     if a.dry_run:
         return 0
+    _check_limit(a, task, prices)
     output.mkdir(parents=True, exist_ok=True)
     runner.record_estimate(output, jobs, est)
     spent = runner.execute(client, task, jobs, output, variables, prices, a.concurrency, a.max_cost, a.context_files)
@@ -88,6 +95,7 @@ def cmd_batch_submit(a):
         raise SystemExit(f"The estimated cost (${cost:.2f}) is over --max-cost (${a.max_cost:.2f}). Not submitted.")
     if a.dry_run:
         return 0
+    _check_limit(a, task, prices)
     runner.record_estimate(output, jobs, est)
     print("Batch submitted:", runner.submit_batch(client, task, jobs, output, variables, a.context_files))
     print(f"Check it with: promptbatch batch status {output}   and collect it with: promptbatch batch collect {a.task} {output}")

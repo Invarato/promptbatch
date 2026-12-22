@@ -68,7 +68,7 @@ def test_cost_and_batch_discount():
 def test_cost_with_cache():
     p = config.load_prices(None)
     # Sonnet 5.5: 1M written to the cache (1.25 × 2) + 1M read (0.20) = 2.70
-    assert round(config.cost(p, "claude-sonnet-5-5", 0, 0, cache_written=1_000_000, cache_read=1_000_000), 4) == 2.70
+    assert round(config.cost(p, "claude-sonnet-5-5", 0, 0, cache_written=1_000_000, cache_read=1_000_000), 4) == 2.60
 
 
 def test_long_input_price():
@@ -252,3 +252,93 @@ def test_history_reads_the_legacy_spanish_file(tmp_path, monkeypatch):
     row = {"tarea": "t", "modelo": "m", "batch": False, "coste_usd": 0.01, "tokens_usuario": 100}
     (tmp_path / "historial.jsonl").write_text("\n".join(json.dumps(row) for _ in range(3)) + "\n")
     assert history.cost_per_token("t", "m", False) == (pytest.approx(0.0001), 3)
+
+
+def test_prices_of_the_5_6_models():
+    p = config.PRICES
+    assert config.cost(p, "claude-opus-5-6", 1_000_000, 1_000_000, cache_read=1_000_000) == 24.2
+    assert config.cost(p, "claude-sonnet-5-6", 1_000_000, 1_000_000, cache_read=1_000_000) == 12.1
+    assert config.cost(p, "claude-fable-5-2", 1_000_000, 1_000_000, cache_read=1_000_000) == 48.2
+
+
+class _Usage:
+    def __init__(self, i, o):
+        self.input_tokens, self.output_tokens = i, o
+        self.cache_creation_input_tokens = self.cache_read_input_tokens = 0
+
+
+class _Answer:
+    def __init__(self, stop_reason, text):
+        block = type("B", (), {"type": "text", "text": text})()
+        self.stop_reason, self.content, self.usage = stop_reason, [block], _Usage(1000, 100)
+
+
+class _Client:
+    """Fake client: gives the answers in order and keeps the requests."""
+
+    def __init__(self, *answers):
+        self.requests, answers = [], iter(answers)
+        outer = self
+
+        class M:
+            @staticmethod
+            def create(**p):
+                outer.requests.append(p)
+                return next(answers)
+
+        self.messages = M
+
+
+def _run(tmp_path, monkeypatch, *answers):
+    monkeypatch.setenv("PROMPTBATCH_HISTORY", str(tmp_path / "h.jsonl"))
+    (tmp_path / "s.json").write_text('{"type": "object"}')
+    t = tmp_path / "t.md"
+    t.write_text('+++\nmodel = "claude-opus-5-6"\nschema = "s.json"\n+++\n{{content}}')
+    f = tmp_path / "a.txt"
+    f.write_text("x")
+    task, out, client = tasks.load(t), tmp_path / "out", _Client(*answers)
+    spent = runner.execute(client, task, runner.prepare([f], out, False, task), out, None, config.PRICES, 1, None, quiet=True)
+    return out, client, spent
+
+
+def test_schema_failure_is_retried_once_and_both_attempts_are_paid(tmp_path, monkeypatch):
+    # The failed attempt can even be valid JSON: only the stop reason tells.
+    out, client, spent = _run(
+        tmp_path, monkeypatch, _Answer("schema_enforcement_failed", '{"half": 1}'), _Answer("end_turn", '{"ok": 1}')
+    )
+    assert (out / "a.json").read_text() == '{"ok": 1}' and not (out / "_review").exists()
+    assert client.requests[0] == client.requests[1]
+    assert round(spent, 6) == round(2 * (1000 * 4 + 100 * 20) / 1e6, 6)
+
+
+def test_schema_failure_twice_goes_to_review(tmp_path, monkeypatch):
+    bad = [_Answer("schema_enforcement_failed", '{"half": 1}') for _ in range(3)]
+    out, client, _ = _run(tmp_path, monkeypatch, *bad)
+    assert len(client.requests) == 2
+    assert not (out / "a.json").exists() and (out / "_review" / "a.json").exists()
+    assert "schema_enforcement_failed" in runner.report(out)["review"][0]["problem"]
+
+
+def test_an_unknown_stop_reason_never_passes_as_good(tmp_path, monkeypatch):
+    out, _, _ = _run(tmp_path, monkeypatch, _Answer("something_new", '{"ok": 1}'))
+    assert not (out / "a.json").exists() and "something_new" in runner.report(out)["review"][0]["problem"]
+
+
+def test_a_limit_with_an_unpriced_model_launches_nothing(tmp_path, monkeypatch):
+    pytest.importorskip("mcp")
+    from promptbatch import cli, mcp_server
+
+    (tmp_path / "in.txt").write_text("hello")
+    t = tmp_path / "t.md"
+    t.write_text('+++\nmodel = "claude-from-the-future"\n+++\n{{content}}')
+    monkeypatch.setenv("PROMPTBATCH_HISTORY", str(tmp_path / "h.jsonl"))
+    monkeypatch.setattr(config, "client", lambda *a, **k: _Count())  # it can only count: launching would fail
+    out = tmp_path / "out"
+    for mode in ("direct", "batch"):
+        assert "no price for claude-from-the-future" in mcp_server.launch(
+            str(t), [str(tmp_path / "in.txt")], str(out), mode=mode, max_cost=1.0
+        )
+    for cmd in (["run"], ["batch", "submit"]):
+        with pytest.raises(SystemExit, match="no price for"):
+            cli.main([*cmd, str(t), str(tmp_path / "in.txt"), "-o", str(out), "--max-cost", "1"])
+    assert not out.exists()

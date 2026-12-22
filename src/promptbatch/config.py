@@ -8,7 +8,7 @@ from pathlib import Path
 
 import anthropic
 
-# Approximate prices in USD per million tokens, from the public price list as of 2026-10: (input, output, cache read).
+# Approximate prices in USD per million tokens, from the public price list as of 2026-12-22: (input, output, cache read).
 # Check the current ones at https://platform.claude.com/docs/en/about-claude/pricing and, if they change, pass them
 # with --prices FILE.toml:
 #   ["claude-sonnet-5-5"]
@@ -16,11 +16,14 @@ import anthropic
 #   output = 10.0
 #   cache_read = 0.20      # optional: 0.1 × input by default
 PRICES = {
+    "claude-fable-5-2": (8.0, 40.0, 0.20),
     "claude-fable-5-1": (10.0, 50.0, 0.25),
     "claude-fable-5": (10.0, 50.0, 1.00),
+    "claude-opus-5-6": (4.0, 20.0, 0.20),
     "claude-opus-5-5": (4.0, 20.0, 0.20),
     "claude-opus-5": (5.0, 25.0, 0.50),
-    "claude-sonnet-5-5": (2.0, 10.0, 0.20),
+    "claude-sonnet-5-6": (2.0, 10.0, 0.10),
+    "claude-sonnet-5-5": (2.0, 10.0, 0.10),
     "claude-sonnet-5": (2.0, 10.0, 0.20),
     "claude-haiku-5-5": (0.10, 0.50, 0.01),
 }
@@ -59,6 +62,17 @@ def load_prices(path: str | None) -> dict[str, tuple[float, float, float]]:
         for model, v in tomllib.loads(Path(path).read_text()).items():
             prices[model] = (float(v["input"]), float(v["output"]), float(v.get("cache_read", 0.1 * float(v["input"]))))
     return prices
+
+
+def no_limit_possible(prices: dict, model: str) -> str | None:
+    """Why a spending limit can't be kept with this model, or None. Without a price every request would count as $0 and
+    the limit would never be reached: better not to start."""
+    if model in prices:
+        return None
+    return (
+        f"Not launched: there is no price for {model}, so the spending limit could not be kept. "
+        "Give its price in a TOML file (--prices, or PROMPTBATCH_PRICES for the MCP server) or update promptbatch."
+    )
 
 
 def cost(

@@ -60,6 +60,9 @@ Ver [tasks/example-summary.md](tasks/example-summary.md). Sin `model`, se usa `c
   aunque el equipo que lanza la tarea no tenga acceso a internet. `web_fetch` solo descarga direcciones que aparezcan
   en el prompt. Límites: `tool_max_uses` y `fetch_max_tokens` (lo descargado se cobra como entrada). Si la respuesta se
   para a medias (`pause_turn`), en directo se reanuda sola; en lote va a `_review/`.
+- Con `schema`, una respuesta que nunca lo cumple (`schema_enforcement_failed`, en los modelos 5.6) se pide una vez más en
+  directo; si vuelve a fallar, o en lote, va a `_review/`. Los intentos fallidos se cobran.
+- `claude-opus-5-6` exige retención de datos de 30 días: con retención cero, la API lo rechaza.
 - **Imágenes** (`images = "campo"`): la entrada es JSON y ese campo lista rutas de imágenes (relativas a la carpeta del
   fichero) que se adjuntan, en orden, antes del prompt. Para describir imágenes, textos alternativos, etc.
 - **Esquema** (`schema`): la API devuelve JSON que cumple el esquema (salida estructurada). Útil para devolver varios

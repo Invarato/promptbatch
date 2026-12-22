@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Claude Opus 5.6, Sonnet 5.6 and Fable 5.2**: prices added, so estimates and `max_cost` work with them. The default model
+  is still `claude-opus-5-5`. Without `effort`, Sonnet 5.6 runs at `medium` (Sonnet 5.5, at `high`): set it in the task.
+- **Answers that never match the schema** (`schema_enforcement_failed`, a normal 200 on the 5.6 models) no longer pass as
+  good: direct mode asks once more, and otherwise they go to `_review/`. So does any stop reason that is not a normal end.
+- **A spending limit no longer fails silently on a model without a price.** Every request counted as $0, so `max_cost` was
+  never reached. Now, with a limit and no price, nothing is launched (command line and MCP).
+- Fixed the cache price of `claude-sonnet-5-5` ($0.10 per million tokens, not $0.20): costs were a little high.
 - **Realistic cost estimates.** The system prompt is counted once at full price and at the cache price after that
   (it used to be charged in full on every file), and the output is bounded by each file's own part (it used to be
   the whole input). Each finished file records its real cost in `history.jsonl` (next to the API key, or in
